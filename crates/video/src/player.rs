@@ -32,7 +32,8 @@ impl MpvRenderBackend {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "gpu-next-zero-copy" | "zero-copy" | "auto" => {
+            "gpu-next-zero-copy" | "zero-copy" => Some(Self::GpuNextD3d11ZeroCopy),
+            "auto" => {
                 #[cfg(windows)]
                 {
                     Some(Self::GpuNextD3d11ZeroCopy)
