@@ -587,7 +587,8 @@ class MainWindow(Gtk.Window):
         super().__init__(title="frame-rust — Live Wallpaper (Linux)")
         self.controller = controller
         self.controller.show_manager_cb = self.restore_from_tray
-        self.controller.sync_icons_cb = lambda show: self.icons_cb.set_active(show)
+        self._syncing_icons = False
+        self.controller.sync_icons_cb = self._set_icons_checkbox_silently
         self._quitting = False
 
         self.set_default_size(480, -1)
@@ -644,6 +645,7 @@ class MainWindow(Gtk.Window):
         self.battery_cb.set_active(s.pause_on_battery)
         self.icons_cb = Gtk.CheckButton(label="Show clickable desktop icon overlay (~/Desktop)")
         self.icons_cb.set_active(s.show_icons)
+        self.icons_cb.connect("toggled", self._on_icons_cb_toggled)
         self.pcmanfm_cb = Gtk.CheckButton(label="Temporarily hide pcmanfm-qt desktop while running")
         self.pcmanfm_cb.set_active(s.manage_pcmanfm)
         self.autostart_cb = Gtk.CheckButton(label="Start automatically with LXQt login")
@@ -703,10 +705,7 @@ class MainWindow(Gtk.Window):
         icons_item.set_active(self.controller.settings.show_icons)
         icons_item.connect(
             "toggled",
-            lambda w: (
-                self.icons_cb.set_active(w.get_active()),
-                self.controller.toggle_icons(w.get_active()),
-            ),
+            lambda w: self._apply_icons_visible(w.get_active()),
         )
         menu.append(icons_item)
 
@@ -770,6 +769,22 @@ class MainWindow(Gtk.Window):
             )
             dlg.run()
             dlg.destroy()
+
+    def _set_icons_checkbox_silently(self, show: bool) -> None:
+        self._syncing_icons = True
+        try:
+            self.icons_cb.set_active(show)
+        finally:
+            self._syncing_icons = False
+
+    def _on_icons_cb_toggled(self, widget: Gtk.CheckButton) -> None:
+        if self._syncing_icons:
+            return
+        self.controller.toggle_icons(widget.get_active())
+
+    def _apply_icons_visible(self, show: bool) -> None:
+        self._set_icons_checkbox_silently(show)
+        self.controller.toggle_icons(show)
 
     def _on_stop(self, _btn=None) -> None:
         self.controller.stop_wallpaper()
