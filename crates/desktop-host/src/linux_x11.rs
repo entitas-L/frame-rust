@@ -5,16 +5,22 @@
 //! automatic pause when a fullscreen or maximized application is active.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::ptr::NonNull;
 
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, WindowHandle, XcbDisplayHandle, XcbWindowHandle,
+};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
     AtomEnum, ButtonIndex, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, GrabMode,
     ModMask, PropMode, StackMode, WindowClass,
 };
-use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+use x11rb::xcb_ffi::XCBConnection;
 
 /// Minimal X11 screen snapshot returned by [`probe_x11`].
 #[derive(Debug, Clone)]
@@ -93,9 +99,13 @@ pub struct X11PumpResult {
     pub right_click: Option<(i16, i16)>,
 }
 
-/// Borderless EWMH desktop wallpaper window backed by a pure-Rust `x11rb` connection.
+/// Borderless EWMH desktop wallpaper window backed by `x11rb` XCB connection.
+///
+/// Implements [`HasWindowHandle`] and [`HasDisplayHandle`] so `wgpu` can create a
+/// Vulkan `VK_KHR_xcb_surface` directly on this window.
 pub struct X11DesktopWindow {
-    conn: RustConnection,
+    conn: XCBConnection,
+    screen_num: i32,
     root: u32,
     window: u32,
     atoms: CachedAtoms,
@@ -106,8 +116,8 @@ pub struct X11DesktopWindow {
 impl X11DesktopWindow {
     /// Creates and maps a fullscreen desktop-layer X11 window spanning the primary screen.
     pub fn create_desktop_window() -> Result<Self, String> {
-        let (conn, screen_num) =
-            x11rb::connect(None).map_err(|e| format!("failed to connect to X11 display: {e}"))?;
+        let (conn, screen_num) = XCBConnection::connect(None)
+            .map_err(|e| format!("failed to connect to X11 display via XCB: {e}"))?;
         let screen = &conn.setup().roots[screen_num];
         let root = screen.root;
         let width = screen.width_in_pixels;
@@ -229,6 +239,7 @@ impl X11DesktopWindow {
         );
         Ok(Self {
             conn,
+            screen_num: screen_num as i32,
             root,
             window,
             atoms,
@@ -253,6 +264,17 @@ impl X11DesktopWindow {
     #[must_use]
     pub const fn height(&self) -> u16 {
         self.height
+    }
+
+    /// Returns normalized cursor coordinates in `[-1.0, 1.0]` for Live2D eye/head tracking.
+    #[must_use]
+    pub fn query_pointer_norm(&self) -> Option<(f32, f32)> {
+        let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        let w = f32::from(self.width.max(1));
+        let h = f32::from(self.height.max(1));
+        let nx = (f32::from(reply.root_x) / w * 2.0 - 1.0).clamp(-1.0, 1.0);
+        let ny = (1.0 - f32::from(reply.root_y) / h * 2.0).clamp(-1.0, 1.0);
+        Some((nx, ny))
     }
 
     /// Returns `true` when the currently focused X11 window is fullscreen or maximized
@@ -335,6 +357,24 @@ impl X11DesktopWindow {
     }
 }
 
+impl HasWindowHandle for X11DesktopWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let win_id = NonZeroU32::new(self.window).ok_or(HandleError::Unavailable)?;
+        let handle = XcbWindowHandle::new(win_id);
+        // SAFETY: `self.window` stays alive for the lifetime of `&self`.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Xcb(handle)) })
+    }
+}
+
+impl HasDisplayHandle for X11DesktopWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let raw = NonNull::new(self.conn.get_raw_xcb_connection());
+        let handle = XcbDisplayHandle::new(raw, self.screen_num);
+        // SAFETY: `self.conn` stays alive and connected for the lifetime of `&self`.
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Xcb(handle)) })
+    }
+}
+
 impl Drop for X11DesktopWindow {
     fn drop(&mut self) {
         let _ = self.conn.destroy_window(self.window);
@@ -342,7 +382,7 @@ impl Drop for X11DesktopWindow {
     }
 }
 
-fn intern(conn: &RustConnection, name: &[u8]) -> Result<u32, String> {
+fn intern(conn: &XCBConnection, name: &[u8]) -> Result<u32, String> {
     let cookie = conn
         .intern_atom(false, name)
         .map_err(|e| format!("intern_atom send failed: {e}"))?;

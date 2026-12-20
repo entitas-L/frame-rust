@@ -22,3 +22,4 @@ frame-web = { path = "../web" }
 
 [target."cfg(not(windows))".dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }

@@ -448,25 +448,29 @@ class WallpaperController:
             )
             self.hid_pcmanfm = True
 
-        cmd = [
-            str(bin_path),
-            "run-video",
-            str(video),
-            "--scale",
-            settings.scale,
-            "--backend",
-            settings.backend,
-        ]
-        if not settings.muted:
-            cmd.append("--unmute")
-        if not settings.loop:
-            cmd.append("--no-loop")
+        is_live2d = video.name.lower().endswith(".model3.json")
+        if is_live2d:
+            cmd = [str(bin_path), "run-live2d", str(video), "--fps", "30"]
+        else:
+            cmd = [
+                str(bin_path),
+                "run-video",
+                str(video),
+                "--scale",
+                settings.scale,
+                "--backend",
+                settings.backend,
+            ]
+            if not settings.muted:
+                cmd.append("--unmute")
+            if not settings.loop:
+                cmd.append("--no-loop")
+            if settings.show_stats:
+                cmd.append("--stats")
         if not settings.auto_pause:
             cmd.append("--no-pause")
         if settings.pause_on_battery:
             cmd.append("--pause-on-battery")
-        if settings.show_stats:
-            cmd.append("--stats")
 
         try:
             self.proc = subprocess.Popen(
@@ -682,7 +686,7 @@ class MainWindow(Gtk.Window):
         src_box.set_border_width(10)
         self.path_edit = Gtk.Entry()
         self.path_edit.set_text(s.video_path)
-        self.path_edit.set_placeholder_text("Choose a video file (.mp4, .mkv, .webm, .mov, .avi)")
+        self.path_edit.set_placeholder_text("Choose a video (.mp4, .mkv, .webm) or Live2D (.model3.json)")
         browse_btn = Gtk.Button(label="Browse…")
         browse_btn.connect("clicked", self._browse_video)
         src_box.pack_start(self.path_edit, True, True, 0)
@@ -807,8 +811,8 @@ class MainWindow(Gtk.Window):
             Gtk.ResponseType.OK,
         )
         filt = Gtk.FileFilter()
-        filt.set_name("Videos (*.mp4, *.mkv, *.webm, *.mov, *.avi, *.gif)")
-        for pat in ("*.mp4", "*.mkv", "*.webm", "*.mov", "*.avi", "*.gif"):
+        filt.set_name("Videos & Live2D (*.mp4, *.mkv, *.webm, *.model3.json)")
+        for pat in ("*.mp4", "*.mkv", "*.webm", "*.mov", "*.avi", "*.gif", "*.model3.json"):
             filt.add_pattern(pat)
         dialog.add_filter(filt)
         all_filt = Gtk.FileFilter()

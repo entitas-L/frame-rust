@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use frame_render::{
     GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference, Live2DRenderer,
-    SceneAssetSource, SceneRenderer, compare_png_files,
+    SceneAssetSource, SceneRenderer, compare_png_files, parse_live2d_bg_color,
 };
 use frame_scene::{AppSettings, scan_wallpaper_library};
 use frame_video::{MpvLibrary, MpvRenderBackend, VideoPlayer, VideoPlayerConfig, VideoScaleMode};
@@ -27,6 +27,7 @@ pub fn run() -> ExitCode {
     let result = match cmd {
         "probe-x11" => cmd_probe_x11(),
         "run-video" => cmd_run_video(&args[1..]),
+        "run-live2d" => cmd_run_live2d(&args[1..]),
         "pkg-extract" => phase4a::cmd_pkg_extract(&args[1..]),
         "tex-to-png" => phase4a::cmd_tex_to_png(&args[1..]),
         "scene-dump" => phase4a::cmd_scene_dump(&args[1..]),
@@ -75,6 +76,12 @@ COMMANDS:
       --stats                         Print live mpv hwdec/FPS telemetry every 3 seconds
       --unmute                        Start with audio unmuted
       --no-loop                       Do not loop video
+  run-live2d <model3.json> [OPTIONS]  Run a Live2D Cubism 3/4/5 wallpaper on X11 via Vulkan
+      --fps <N>                       Target frame rate (default: 30)
+      --bg-color <#RRGGBB>            Background color (default: #161820)
+      --seconds <N>                   Stop automatically after N seconds (0 = until Ctrl+C)
+      --no-pause                      Disable auto-pause on fullscreen/maximized apps
+      --pause-on-battery              Pause automatically when running on battery power
   pkg-extract <scene.pkg> <out_dir>   Extract Wallpaper Engine .pkg archive
   tex-to-png <file.tex> <out_dir>     Convert Wallpaper Engine .tex to PNG
   scene-dump <scene_dir>              Inspect scene.json / project.json structure
@@ -235,6 +242,169 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn cmd_run_video(_args: &[String]) -> Result<(), String> {
     Err("run-video X11 desktop runner is only supported on Linux".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
+    let model_path = args
+        .first()
+        .filter(|s| !s.starts_with("--"))
+        .ok_or_else(|| "usage: frame-tools run-live2d <model3.json> [options]".to_string())?;
+    let path = PathBuf::from(model_path);
+    if !path.is_file() {
+        return Err(format!("Live2D model file not found: {}", path.display()));
+    }
+
+    let fps = parse_u64_flag(&args[1..], "--fps", 30).clamp(1, 144);
+    let seconds = parse_u64_flag(&args[1..], "--seconds", 0);
+    let auto_pause = !has_flag(&args[1..], "--no-pause");
+    let pause_on_battery = has_flag(&args[1..], "--pause-on-battery");
+    let bg_color = parse_str_flag(&args[1..], "--bg-color")
+        .and_then(parse_live2d_bg_color)
+        .unwrap_or([0.086, 0.094, 0.125]);
+
+    let mut win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
+    let cfg = GpuContextConfig {
+        backend: GraphicsBackendPreference::Vulkan,
+        power_profile: GpuPowerProfile::LowPower,
+        allow_software_fallback: true,
+        ..GpuContextConfig::default()
+    };
+    let instance = GpuContext::create_instance(cfg);
+    // SAFETY: `surface` is created from `win` and dropped before `win` returns.
+    let surface = instance
+        .create_surface(&win)
+        .map_err(|e| format!("failed to create Vulkan X11 surface: {e}"))?;
+    let gpu = GpuContext::new(instance, Some(&surface), cfg)
+        .map_err(|e| format!("failed to create Vulkan GPU context: {e}"))?;
+
+    let mut cur_w = u32::from(win.width().max(1));
+    let mut cur_h = u32::from(win.height().max(1));
+    let mut surf_cfg = gpu
+        .build_unorm_surface_config(&surface, cur_w, cur_h)
+        .map_err(|e| format!("failed to configure Vulkan surface: {e}"))?;
+    surface.configure(gpu.device(), &surf_cfg);
+
+    let mut renderer = Live2DRenderer::load(&gpu, &path, surf_cfg.format, bg_color, None)
+        .map_err(|e| format!("failed to load Live2D model `{}`: {e}", path.display()))?;
+
+    println!(
+        "Running Live2D wallpaper `{}` on X11 window 0x{:x} ({cur_w}x{cur_h} @ {fps} FPS). Press Ctrl+C to stop.",
+        path.display(),
+        win.window_id()
+    );
+
+    let running = Arc::new(AtomicBool::new(true));
+    let running_sig = Arc::clone(&running);
+    let _ = ctrlc::set_handler(move || {
+        running_sig.store(false, Ordering::SeqCst);
+    });
+
+    let frame_interval = Duration::from_secs_f64(1.0 / fps as f64);
+    let start = Instant::now();
+    let mut last_frame = Instant::now();
+    let mut last_policy_check = Instant::now();
+    let mut last_battery_check = Instant::now();
+    let mut on_battery = pause_on_battery && frame_desktop_host::query_on_battery_linux();
+    let mut is_paused = false;
+    let deadline = (seconds > 0).then_some(Duration::from_secs(seconds));
+
+    while running.load(Ordering::SeqCst) {
+        let pumped = win.pump_events_ex();
+        if !pumped.keep_running {
+            break;
+        }
+        if let Some((rx, ry)) = pumped.right_click {
+            use std::io::Write;
+            println!("[event] right-click {rx} {ry}");
+            let _ = std::io::stdout().flush();
+        }
+        if let Some(limit) = deadline
+            && start.elapsed() >= limit
+        {
+            break;
+        }
+        if pause_on_battery && last_battery_check.elapsed() >= Duration::from_secs(10) {
+            last_battery_check = Instant::now();
+            on_battery = frame_desktop_host::query_on_battery_linux();
+        }
+        if (auto_pause || pause_on_battery)
+            && last_policy_check.elapsed() >= Duration::from_millis(350)
+        {
+            last_policy_check = Instant::now();
+            let should_pause = (pause_on_battery && on_battery)
+                || (auto_pause && win.is_active_window_occluding());
+            if should_pause != is_paused {
+                is_paused = should_pause;
+                if is_paused {
+                    let reason = if pause_on_battery && on_battery {
+                        "on battery"
+                    } else {
+                        "fullscreen/maximized app active"
+                    };
+                    println!("[pause] paused ({reason})");
+                } else {
+                    last_frame = Instant::now();
+                    println!("[pause] resumed");
+                }
+            }
+        }
+        if is_paused {
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+
+        let new_w = u32::from(win.width().max(1));
+        let new_h = u32::from(win.height().max(1));
+        if new_w != cur_w || new_h != cur_h {
+            cur_w = new_w;
+            cur_h = new_h;
+            surf_cfg.width = cur_w;
+            surf_cfg.height = cur_h;
+            surface.configure(gpu.device(), &surf_cfg);
+        }
+
+        if let Some((nx, ny)) = win.query_pointer_norm() {
+            renderer.set_mouse_norm(nx, ny);
+        }
+
+        let now = Instant::now();
+        let dt = now.duration_since(last_frame).as_secs_f32().clamp(0.0, 0.1);
+        last_frame = now;
+        renderer.step(dt);
+
+        let (frame, reconfigure_after) = match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex) => (Some(tex), false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (Some(tex), true),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                surface.configure(gpu.device(), &surf_cfg);
+                (None, false)
+            }
+            _ => (None, false),
+        };
+        if let Some(frame) = frame {
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            renderer.render_to_view(&gpu, &view, cur_w, cur_h);
+            frame.present();
+            if reconfigure_after {
+                surface.configure(gpu.device(), &surf_cfg);
+            }
+        }
+
+        let spent = now.elapsed();
+        if spent < frame_interval {
+            thread::sleep(frame_interval - spent);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_run_live2d(_args: &[String]) -> Result<(), String> {
+    Err("run-live2d X11 desktop runner is only supported on Linux".to_string())
 }
 
 fn cmd_render_scene(args: &[String]) -> Result<(), String> {
