@@ -55,7 +55,10 @@ pub struct GpuContextConfig {
 impl Default for GpuContextConfig {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
             backend: GraphicsBackendPreference::Dx12,
+            #[cfg(not(windows))]
+            backend: GraphicsBackendPreference::Vulkan,
             dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
             power_profile: GpuPowerProfile::LowPower,
             allow_software_fallback: true,
