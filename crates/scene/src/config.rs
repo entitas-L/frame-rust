@@ -242,13 +242,29 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Returns the default per-user Windows config path (`%APPDATA%\frame-rust\settings.json`).
+    /// Returns the default per-user config path (`%APPDATA%\frame-rust\settings.json` on Windows,
+    /// `$XDG_CONFIG_HOME/frame-rust/settings.json` or `~/.config/frame-rust/settings.json` elsewhere).
     #[must_use]
     pub fn default_path() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA")
             && !appdata.trim().is_empty()
         {
             return PathBuf::from(appdata)
+                .join("frame-rust")
+                .join("settings.json");
+        }
+        if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg_config.trim().is_empty()
+        {
+            return PathBuf::from(xdg_config)
+                .join("frame-rust")
+                .join("settings.json");
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home)
+                .join(".config")
                 .join("frame-rust")
                 .join("settings.json");
         }

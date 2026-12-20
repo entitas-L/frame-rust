@@ -126,15 +126,35 @@ pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf>
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        paths.push(dir.join("libmpv-2.dll"));
-        paths.push(dir.join("mpv-2.dll"));
-        paths.push(dir.join("bin").join("libmpv-2.dll"));
-        paths.push(dir.join("bin").join("mpv-2.dll"));
+        #[cfg(windows)]
+        {
+            paths.push(dir.join("libmpv-2.dll"));
+            paths.push(dir.join("mpv-2.dll"));
+            paths.push(dir.join("bin").join("libmpv-2.dll"));
+            paths.push(dir.join("bin").join("mpv-2.dll"));
+        }
+        #[cfg(not(windows))]
+        {
+            paths.push(dir.join("libmpv.so.2"));
+            paths.push(dir.join("libmpv.so"));
+            paths.push(dir.join("lib").join("libmpv.so.2"));
+            paths.push(dir.join("lib").join("libmpv.so"));
+        }
     }
-    paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
-    paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
-    paths.push(PathBuf::from("libmpv-2.dll"));
-    paths.push(PathBuf::from("mpv-2.dll"));
+    #[cfg(windows)]
+    {
+        paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
+        paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
+        paths.push(PathBuf::from("libmpv-2.dll"));
+        paths.push(PathBuf::from("mpv-2.dll"));
+    }
+    #[cfg(not(windows))]
+    {
+        paths.push(PathBuf::from("third_party/mpv/libmpv.so.2"));
+        paths.push(PathBuf::from("third_party/mpv/libmpv.so"));
+        paths.push(PathBuf::from("libmpv.so.2"));
+        paths.push(PathBuf::from("libmpv.so"));
+    }
     paths
 }
 
@@ -495,14 +515,22 @@ mod tests {
 
     #[test]
     fn candidate_dll_paths_respects_explicit_override_first() {
-        let custom = Path::new("C:/custom/libmpv-2.dll");
+        #[cfg(windows)]
+        let (custom, bundled, bare) = (
+            Path::new("C:/custom/libmpv-2.dll"),
+            Path::new("third_party/mpv/libmpv-2.dll"),
+            Path::new("mpv-2.dll"),
+        );
+        #[cfg(not(windows))]
+        let (custom, bundled, bare) = (
+            Path::new("/custom/libmpv.so.2"),
+            Path::new("third_party/mpv/libmpv.so.2"),
+            Path::new("libmpv.so"),
+        );
         let list = candidate_mpv_dll_paths(Some(custom));
         assert_eq!(list[0], custom);
-        assert!(
-            list.iter()
-                .any(|p| p == Path::new("third_party/mpv/libmpv-2.dll"))
-        );
-        assert!(list.iter().any(|p| p == Path::new("mpv-2.dll")));
+        assert!(list.iter().any(|p| p == bundled));
+        assert!(list.iter().any(|p| p == bare));
     }
 
     #[test]

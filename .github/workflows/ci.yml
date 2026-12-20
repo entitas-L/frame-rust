@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, linux-port]
   pull_request:
     branches: [main]
 
@@ -33,3 +33,48 @@ jobs:
 
       - name: Run workspace unit tests
         run: cargo test --workspace
+
+  linux-core:
+    name: Linux core crates (clippy + test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy on ported crates
+        run: >-
+          cargo clippy
+          -p frame-pkg
+          -p frame-scene
+          -p frame-audio
+          -p frame-script
+          -p frame-video
+          -p frame-render
+          --all-targets
+          -- -D warnings
+
+      - name: Run unit tests on ported crates
+        run: >-
+          cargo test
+          -p frame-pkg
+          -p frame-scene
+          -p frame-audio
+          -p frame-script
+          -p frame-video
+          -p frame-render
