@@ -581,7 +581,7 @@ class WallpaperController:
                         rx, ry = 100, 100
                 else:
                     rx, ry = 100, 100
-                GLib.idle_add(self.show_desktop_menu, rx, ry)
+                GLib.timeout_add(40, self.show_desktop_menu, rx, ry)
 
     def show_desktop_menu(self, rx: Optional[int] = None, ry: Optional[int] = None) -> bool:
         menu = Gtk.Menu()
