@@ -21,8 +21,10 @@ pub enum MpvRenderBackend {
     GpuNextD3d11Copy,
     /// Legacy `vo=gpu` + `gpu-api=d3d11` + `hwdec=d3d11va` fallback for older `libmpv` builds.
     GpuD3d11,
-    /// Linux VA-API / auto-safe hardware decoding (`vo=gpu`, `hwdec=auto-safe`).
+    /// Linux VA-API zero-copy hardware decoding (`vo=gpu`, `gpu-context=x11egl`, `hwdec=vaapi`).
     LinuxVaapiAuto,
+    /// Linux VA-API copyback fallback (`vo=gpu`, `gpu-context=x11egl`, `hwdec=vaapi-copy`).
+    LinuxVaapiCopy,
     /// Diagnostic software decode fallback (`vo=gpu`, `hwdec=no`).
     SoftwareFallback,
 }
@@ -46,6 +48,7 @@ impl MpvRenderBackend {
             "gpu-next-copy" | "copy" => Some(Self::GpuNextD3d11Copy),
             "gpu-d3d11" | "gpu" => Some(Self::GpuD3d11),
             "vaapi" | "linux-vaapi" => Some(Self::LinuxVaapiAuto),
+            "vaapi-copy" => Some(Self::LinuxVaapiCopy),
             "software" | "sw" => Some(Self::SoftwareFallback),
             _ => None,
         }
@@ -80,7 +83,14 @@ impl MpvRenderBackend {
             ],
             Self::LinuxVaapiAuto => &[
                 ("vo", "gpu"),
-                ("hwdec", "auto-safe"),
+                ("gpu-context", "x11egl"),
+                ("hwdec", "vaapi"),
+                ("hwdec-codecs", "all"),
+            ],
+            Self::LinuxVaapiCopy => &[
+                ("vo", "gpu"),
+                ("gpu-context", "x11egl"),
+                ("hwdec", "vaapi-copy"),
                 ("hwdec-codecs", "all"),
             ],
             Self::SoftwareFallback => &[("vo", "gpu"), ("hwdec", "no")],

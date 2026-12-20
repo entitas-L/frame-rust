@@ -69,7 +69,7 @@ COMMANDS:
   run-video <file> [OPTIONS]          Play a looping video wallpaper on X11 desktop (libmpv)
       --seconds <N>                   Stop automatically after N seconds (0 = until Ctrl+C)
       --scale <fill|fit|stretch|center>  Aspect scaling mode (default: fill)
-      --backend <auto|vaapi|sw>       mpv hwdec backend (default: auto)
+      --backend <auto|vaapi|vaapi-copy|sw>  mpv hwdec backend (default: auto)
       --unmute                        Start with audio unmuted
       --no-loop                       Do not loop video
   pkg-extract <scene.pkg> <out_dir>   Extract Wallpaper Engine .pkg archive
@@ -157,10 +157,24 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     });
 
     let start = Instant::now();
+    let mut last_stats = Instant::now();
     let deadline = (seconds > 0).then_some(Duration::from_secs(seconds));
     while running.load(Ordering::SeqCst) {
         if !win.pump_events() || player.drain_events() {
             break;
+        }
+        if last_stats.elapsed() >= Duration::from_secs(2) {
+            last_stats = Instant::now();
+            let s = player.query_stats();
+            println!(
+                "[stats] hwdec={} vo={} res={}x{} fps={:.1} dropped={}",
+                s.active_hwdec.as_deref().unwrap_or("none"),
+                s.active_vo.as_deref().unwrap_or("?"),
+                s.video_width.unwrap_or(0),
+                s.video_height.unwrap_or(0),
+                s.estimated_fps.unwrap_or(0.0),
+                s.dropped_frames.unwrap_or(0),
+            );
         }
         if let Some(limit) = deadline
             && start.elapsed() >= limit
