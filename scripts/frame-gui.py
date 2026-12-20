@@ -19,7 +19,8 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "frame-rust"
 CONFIG_FILE = CONFIG_DIR / "gui-settings.json"
@@ -99,23 +100,72 @@ def parse_desktop_file(path: Path) -> DesktopEntry:
 
 
 def collect_desktop_entries() -> list[DesktopEntry]:
-    entries = [
-        DesktopEntry(label="Home", icon_name="user-home", open_path=Path.home()),
-        DesktopEntry(label="Trash", icon_name="user-trash", open_path=None),
-    ]
+    desktop_items: list[DesktopEntry] = []
     if DESKTOP_DIR.is_dir():
         for item in sorted(DESKTOP_DIR.iterdir(), key=lambda p: p.name.lower()):
             if item.name.startswith("."):
                 continue
             if item.suffix.lower() == ".desktop" and item.is_file():
-                entries.append(parse_desktop_file(item))
+                desktop_items.append(parse_desktop_file(item))
             elif item.is_dir():
-                entries.append(DesktopEntry(label=item.name, icon_name="folder", open_path=item))
+                desktop_items.append(DesktopEntry(label=item.name, icon_name="folder", open_path=item))
             else:
-                entries.append(
+                desktop_items.append(
                     DesktopEntry(label=item.name, icon_name="text-x-generic", open_path=item)
                 )
-    return entries
+
+    lower_labels = {e.label.lower() for e in desktop_items}
+    defaults: list[DesktopEntry] = []
+    if not any(lbl == "home" or lbl.startswith("home ") for lbl in lower_labels):
+        defaults.append(DesktopEntry(label="Home", icon_name="user-home", open_path=Path.home()))
+    if not any(lbl == "trash" or lbl.startswith("trash ") or lbl.startswith("trash (") for lbl in lower_labels):
+        defaults.append(DesktopEntry(label="Trash", icon_name="user-trash", open_path=None))
+
+    return defaults + desktop_items
+
+
+def build_icon_widget(icon_name: str, size: int = 36) -> Gtk.Image:
+    raw = icon_name.strip()
+    if raw.startswith("file://"):
+        raw = raw[7:]
+
+    candidates: list[Path] = []
+    if raw:
+        p = Path(raw).expanduser()
+        if p.is_absolute():
+            candidates.append(p)
+        else:
+            # Check pixmaps and user icon dirs for non-themed icon filenames.
+            for base in (
+                Path.home() / ".local/share/icons",
+                Path.home() / ".local/share/pixmaps",
+                Path("/usr/share/pixmaps"),
+                Path("/usr/share/icons/hicolor/256x256/apps"),
+                Path("/usr/share/icons/hicolor/128x128/apps"),
+                Path("/usr/share/icons/hicolor/scalable/apps"),
+            ):
+                candidates.append(base / raw)
+                if not p.suffix:
+                    for ext in (".png", ".svg", ".ico", ".jpg", ".xpm"):
+                        candidates.append(base / f"{raw}{ext}")
+
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(cand), size, size, True)
+                return Gtk.Image.new_from_pixbuf(pix)
+            except Exception:
+                continue
+
+    theme = Gtk.IconTheme.get_default()
+    if theme is not None and raw and theme.has_icon(raw):
+        img = Gtk.Image.new_from_icon_name(raw, Gtk.IconSize.DIALOG)
+        img.set_pixel_size(size)
+        return img
+
+    img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+    img.set_pixel_size(size)
+    return img
 
 
 def launch_entry(entry: DesktopEntry) -> None:
@@ -140,8 +190,8 @@ def open_terminal_on_desktop() -> None:
 class IconTile(Gtk.Window):
     """Compact X11 desktop-layer icon tile (works cleanly with or without a compositor)."""
 
-    TILE_W = 88
-    TILE_H = 90
+    TILE_W = 82
+    TILE_H = 84
 
     def __init__(self, entry: DesktopEntry, controller: "WallpaperController") -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
@@ -178,8 +228,7 @@ class IconTile(Gtk.Window):
         vbox.set_margin_start(6)
         vbox.set_margin_end(6)
 
-        icon = Gtk.Image.new_from_icon_name(entry.icon_name, Gtk.IconSize.DIALOG)
-        icon.set_pixel_size(38)
+        icon = build_icon_widget(entry.icon_name, 36)
         vbox.pack_start(icon, False, False, 0)
 
         label = Gtk.Label(label=entry.label)
@@ -217,9 +266,9 @@ class IconTile(Gtk.Window):
 
     def _on_draw(self, _widget, cr: cairo.Context) -> bool:
         if self._hovered:
-            cr.set_source_rgb(0.20, 0.25, 0.34)
+            cr.set_source_rgb(0.18, 0.23, 0.32)
         else:
-            cr.set_source_rgb(0.12, 0.14, 0.18)
+            cr.set_source_rgb(0.09, 0.11, 0.15)
         cr.paint()
 
         if self._hovered:
@@ -409,8 +458,8 @@ class WallpaperController:
         if geom.width <= 0 or geom.height <= 0:
             geom.x, geom.y, geom.width, geom.height = 0, 0, 1280, 690
 
-        margin_x, margin_y = 14, 14
-        gap_x, gap_y = 10, 10
+        margin_x, margin_y = 12, 12
+        gap_x, gap_y = 8, 8
         col_step = IconTile.TILE_W + gap_x
         row_step = IconTile.TILE_H + gap_y
         max_rows = max(1, (geom.height - margin_y * 2) // row_step)
