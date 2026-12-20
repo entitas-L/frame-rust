@@ -387,7 +387,7 @@ fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
             renderer.render_to_view(&gpu, &view, cur_w, cur_h);
-            frame.present();
+            gpu.queue().present(frame);
             if reconfigure_after {
                 surface.configure(gpu.device(), &surf_cfg);
             }
