@@ -10,7 +10,8 @@ use std::path::Path;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, PropMode, StackMode, WindowClass,
+    AtomEnum, ButtonIndex, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask,
+    GrabMode, ModMask, PropMode, StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -202,6 +203,20 @@ impl X11DesktopWindow {
             &ConfigureWindowAux::new().stack_mode(StackMode::BELOW),
         )
         .map_err(|e| format!("failed to lower X11 desktop window: {e}"))?;
+
+        // Passive grab on Button3 catches right-clicks even inside libmpv's child subwindow,
+        // without affecting any window stacked above the wallpaper (apps or icon tiles).
+        let _ = conn.grab_button(
+            false,
+            window,
+            EventMask::BUTTON_PRESS,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            ButtonIndex::M3,
+            ModMask::ANY,
+        );
 
         conn.flush()
             .map_err(|e| format!("failed to flush X11 requests: {e}"))?;
