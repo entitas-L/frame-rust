@@ -955,13 +955,18 @@ fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result
         r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\arial.ttf",
         r"C:\Windows\Fonts\consola.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
     ] {
         if let Ok(bytes) = std::fs::read(fallback) {
             return Ok(bytes);
         }
     }
     Err(format!(
-        "could not locate requested font `{}` or Windows system fallback font",
+        "could not locate requested font `{}` or system fallback font",
         font_path.unwrap_or("<default>")
     ))
 }
