@@ -1,13 +1,17 @@
 //! Linux X11 desktop wallpaper window backend (LXQt / Openbox / EWMH-compliant WMs).
 //!
 //! Creates a borderless window tagged with `_NET_WM_WINDOW_TYPE_DESKTOP` and lowered
-//! beneath desktop icons via `StackMode::BELOW`. Exposes its X11 window ID for `libmpv`
-//! (`wid` embedding) or external X11 renderers.
+//! beneath desktop icons via `StackMode::BELOW`. Provides cached-atom EWMH queries for
+//! automatic pause when a fullscreen or maximized application is active.
+
+use std::fs;
+use std::path::Path;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, PropMode, StackMode, WindowClass,
+    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, PropMode, StackMode,
+    WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -38,11 +42,54 @@ pub fn probe_x11() -> Result<X11ProbeInfo, String> {
     })
 }
 
+/// Checks Linux sysfs power supplies and returns `true` when running on battery power.
+#[must_use]
+pub fn query_on_battery_linux() -> bool {
+    let Ok(entries) = fs::read_dir(Path::new("/sys/class/power_supply")) else {
+        return false;
+    };
+    let mut saw_battery = false;
+    let mut discharging = false;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(kind) = fs::read_to_string(dir.join("type")) else {
+            continue;
+        };
+        if kind.trim().eq_ignore_ascii_case("Mains")
+            && let Ok(online) = fs::read_to_string(dir.join("online"))
+            && online.trim() == "1"
+        {
+            return false;
+        }
+        if kind.trim().eq_ignore_ascii_case("Battery") {
+            saw_battery = true;
+            if let Ok(status) = fs::read_to_string(dir.join("status"))
+                && status.trim().eq_ignore_ascii_case("Discharging")
+            {
+                discharging = true;
+            }
+        }
+    }
+    saw_battery && discharging
+}
+
+struct CachedAtoms {
+    wm_type: u32,
+    wm_type_desktop: u32,
+    wm_state: u32,
+    wm_state_fullscreen: u32,
+    wm_state_max_vert: u32,
+    wm_state_max_horiz: u32,
+    active_window: u32,
+    wm_delete_window: u32,
+}
+
 /// Borderless EWMH desktop wallpaper window backed by a pure-Rust `x11rb` connection.
 pub struct X11DesktopWindow {
     conn: RustConnection,
+    root: u32,
     window: u32,
-    wm_delete_window: u32,
+    atoms: CachedAtoms,
     width: u16,
     height: u16,
 }
@@ -84,18 +131,26 @@ impl X11DesktopWindow {
         )
         .map_err(|e| format!("failed to create X11 desktop window: {e}"))?;
 
-        let wm_type = intern(&conn, b"_NET_WM_WINDOW_TYPE")?;
-        let wm_type_desktop = intern(&conn, b"_NET_WM_WINDOW_TYPE_DESKTOP")?;
+        let atoms = CachedAtoms {
+            wm_type: intern(&conn, b"_NET_WM_WINDOW_TYPE")?,
+            wm_type_desktop: intern(&conn, b"_NET_WM_WINDOW_TYPE_DESKTOP")?,
+            wm_state: intern(&conn, b"_NET_WM_STATE")?,
+            wm_state_fullscreen: intern(&conn, b"_NET_WM_STATE_FULLSCREEN")?,
+            wm_state_max_vert: intern(&conn, b"_NET_WM_STATE_MAXIMIZED_VERT")?,
+            wm_state_max_horiz: intern(&conn, b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
+            active_window: intern(&conn, b"_NET_ACTIVE_WINDOW")?,
+            wm_delete_window: intern(&conn, b"WM_DELETE_WINDOW")?,
+        };
+
         conn.change_property32(
             PropMode::REPLACE,
             window,
-            wm_type,
+            atoms.wm_type,
             AtomEnum::ATOM,
-            &[wm_type_desktop],
+            &[atoms.wm_type_desktop],
         )
         .map_err(|e| format!("failed to set _NET_WM_WINDOW_TYPE: {e}"))?;
 
-        let wm_state = intern(&conn, b"_NET_WM_STATE")?;
         let state_atoms = [
             intern(&conn, b"_NET_WM_STATE_BELOW")?,
             intern(&conn, b"_NET_WM_STATE_STICKY")?,
@@ -105,20 +160,19 @@ impl X11DesktopWindow {
         conn.change_property32(
             PropMode::REPLACE,
             window,
-            wm_state,
+            atoms.wm_state,
             AtomEnum::ATOM,
             &state_atoms,
         )
         .map_err(|e| format!("failed to set _NET_WM_STATE: {e}"))?;
 
         let wm_protocols = intern(&conn, b"WM_PROTOCOLS")?;
-        let wm_delete_window = intern(&conn, b"WM_DELETE_WINDOW")?;
         conn.change_property32(
             PropMode::REPLACE,
             window,
             wm_protocols,
             AtomEnum::ATOM,
-            &[wm_delete_window],
+            &[atoms.wm_delete_window],
         )
         .map_err(|e| format!("failed to set WM_PROTOCOLS: {e}"))?;
 
@@ -151,8 +205,9 @@ impl X11DesktopWindow {
         );
         Ok(Self {
             conn,
+            root,
             window,
-            wm_delete_window,
+            atoms,
             width,
             height,
         })
@@ -176,6 +231,29 @@ impl X11DesktopWindow {
         self.height
     }
 
+    /// Returns `true` when the currently focused X11 window is fullscreen or maximized
+    /// (excluding our own window and desktop-layer windows).
+    pub fn is_active_window_occluding(&self) -> bool {
+        let Some(active) = self.read_u32_property(self.root, self.atoms.active_window) else {
+            return false;
+        };
+        if active == 0 || active == self.root || active == self.window {
+            return false;
+        }
+        if let Some(types) = self.read_u32_list_property(active, self.atoms.wm_type)
+            && types.contains(&self.atoms.wm_type_desktop)
+        {
+            return false;
+        }
+        let Some(states) = self.read_u32_list_property(active, self.atoms.wm_state) else {
+            return false;
+        };
+        let fullscreen = states.contains(&self.atoms.wm_state_fullscreen);
+        let maximized = states.contains(&self.atoms.wm_state_max_vert)
+            && states.contains(&self.atoms.wm_state_max_horiz);
+        fullscreen || maximized
+    }
+
     /// Drains pending X11 events without blocking. Returns `false` if close was requested.
     pub fn pump_events(&mut self) -> bool {
         while let Ok(Some(event)) = self.conn.poll_for_event() {
@@ -186,7 +264,7 @@ impl X11DesktopWindow {
                 }
                 Event::ClientMessage(ev) => {
                     let data = ev.data.as_data32();
-                    if data[0] == self.wm_delete_window {
+                    if data[0] == self.atoms.wm_delete_window {
                         return false;
                     }
                 }
@@ -197,6 +275,26 @@ impl X11DesktopWindow {
             }
         }
         true
+    }
+
+    fn read_u32_property(&self, window: u32, property: u32) -> Option<u32> {
+        let reply = self
+            .conn
+            .get_property(false, window, property, AtomEnum::WINDOW, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.value32()?.next()
+    }
+
+    fn read_u32_list_property(&self, window: u32, property: u32) -> Option<Vec<u32>> {
+        let reply = self
+            .conn
+            .get_property(false, window, property, AtomEnum::ATOM, 0, 32)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(reply.value32()?.collect())
     }
 }
 

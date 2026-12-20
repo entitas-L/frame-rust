@@ -86,12 +86,16 @@ impl MpvRenderBackend {
                 ("gpu-context", "x11egl"),
                 ("hwdec", "vaapi"),
                 ("hwdec-codecs", "all"),
+                ("vd-lavc-dr", "yes"),
+                ("vd-lavc-threads", "2"),
             ],
             Self::LinuxVaapiCopy => &[
                 ("vo", "gpu"),
                 ("gpu-context", "x11egl"),
                 ("hwdec", "vaapi-copy"),
                 ("hwdec-codecs", "all"),
+                ("vd-lavc-dr", "yes"),
+                ("vd-lavc-threads", "2"),
             ],
             Self::SoftwareFallback => &[("vo", "gpu"), ("hwdec", "no")],
         }

@@ -70,6 +70,9 @@ COMMANDS:
       --seconds <N>                   Stop automatically after N seconds (0 = until Ctrl+C)
       --scale <fill|fit|stretch|center>  Aspect scaling mode (default: fill)
       --backend <auto|vaapi|vaapi-copy|sw>  mpv hwdec backend (default: auto)
+      --no-pause                      Disable auto-pause on fullscreen/maximized apps
+      --pause-on-battery              Pause automatically when running on battery power
+      --stats                         Print live mpv hwdec/FPS telemetry every 3 seconds
       --unmute                        Start with audio unmuted
       --no-loop                       Do not loop video
   pkg-extract <scene.pkg> <out_dir>   Extract Wallpaper Engine .pkg archive
@@ -125,6 +128,9 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| format!("invalid --backend value: {backend_str}"))?;
     let muted = !has_flag(&args[1..], "--unmute");
     let loop_file = !has_flag(&args[1..], "--no-loop");
+    let auto_pause = !has_flag(&args[1..], "--no-pause");
+    let pause_on_battery = has_flag(&args[1..], "--pause-on-battery");
+    let show_stats = has_flag(&args[1..], "--stats");
 
     let mpv_lib = MpvLibrary::load(None).map_err(|e| format!("failed to load libmpv: {e}"))?;
     let mut win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
@@ -136,18 +142,20 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         loop_file,
         ..VideoPlayerConfig::default()
     };
-    let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.window_id() as isize, config)
+    let mut player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.window_id() as isize, config)
         .map_err(|e| format!("failed to initialize libmpv player: {e}"))?;
     player
         .load_file(&path)
         .map_err(|e| format!("failed to load video `{}`: {e}", path.display()))?;
 
     println!(
-        "Playing video wallpaper `{}` on X11 window 0x{:x} ({}x{}). Press Ctrl+C to stop.",
+        "Playing video wallpaper `{}` on X11 window 0x{:x} ({}x{}). auto_pause={} battery_pause={}. Press Ctrl+C to stop.",
         path.display(),
         win.window_id(),
         win.width(),
-        win.height()
+        win.height(),
+        auto_pause,
+        pause_on_battery
     );
 
     let running = Arc::new(AtomicBool::new(true));
@@ -157,13 +165,43 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     });
 
     let start = Instant::now();
+    let mut last_policy_check = Instant::now();
+    let mut last_battery_check = Instant::now();
     let mut last_stats = Instant::now();
+    let mut on_battery = pause_on_battery && frame_desktop_host::query_on_battery_linux();
+    let mut is_paused = false;
     let deadline = (seconds > 0).then_some(Duration::from_secs(seconds));
     while running.load(Ordering::SeqCst) {
         if !win.pump_events() || player.drain_events() {
             break;
         }
-        if last_stats.elapsed() >= Duration::from_secs(2) {
+        if pause_on_battery && last_battery_check.elapsed() >= Duration::from_secs(10) {
+            last_battery_check = Instant::now();
+            on_battery = frame_desktop_host::query_on_battery_linux();
+        }
+        if (auto_pause || pause_on_battery)
+            && last_policy_check.elapsed() >= Duration::from_millis(350)
+        {
+            last_policy_check = Instant::now();
+            let should_pause = (pause_on_battery && on_battery)
+                || (auto_pause && win.is_active_window_occluding());
+            if should_pause != is_paused {
+                is_paused = should_pause;
+                if let Err(err) = player.set_paused(is_paused) {
+                    eprintln!("[pause] failed to toggle pause: {err}");
+                } else if is_paused {
+                    let reason = if pause_on_battery && on_battery {
+                        "on battery"
+                    } else {
+                        "fullscreen/maximized app active"
+                    };
+                    println!("[pause] paused ({reason})");
+                } else {
+                    println!("[pause] resumed");
+                }
+            }
+        }
+        if show_stats && !is_paused && last_stats.elapsed() >= Duration::from_secs(3) {
             last_stats = Instant::now();
             let s = player.query_stats();
             println!(
@@ -181,7 +219,8 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         {
             break;
         }
-        thread::sleep(Duration::from_millis(16));
+        let sleep_ms = if is_paused { 250 } else { 100 };
+        thread::sleep(Duration::from_millis(sleep_ms));
     }
 
     Ok(())
