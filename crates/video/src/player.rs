@@ -88,6 +88,9 @@ impl MpvRenderBackend {
                 ("hwdec-codecs", "all"),
                 ("vd-lavc-dr", "yes"),
                 ("vd-lavc-threads", "2"),
+                ("scale", "spline36"),
+                ("dscale", "mitchell"),
+                ("correct-downscaling", "yes"),
             ],
             Self::LinuxVaapiCopy => &[
                 ("vo", "gpu"),
@@ -96,6 +99,9 @@ impl MpvRenderBackend {
                 ("hwdec-codecs", "all"),
                 ("vd-lavc-dr", "yes"),
                 ("vd-lavc-threads", "2"),
+                ("scale", "spline36"),
+                ("dscale", "mitchell"),
+                ("correct-downscaling", "yes"),
             ],
             Self::SoftwareFallback => &[("vo", "gpu"), ("hwdec", "no")],
         }

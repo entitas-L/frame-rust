@@ -24,6 +24,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "frame-rust"
 CONFIG_FILE = CONFIG_DIR / "gui-settings.json"
+POSITIONS_FILE = CONFIG_DIR / "icon-positions.json"
 AUTOSTART_FILE = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "autostart"
@@ -187,8 +188,31 @@ def open_terminal_on_desktop() -> None:
             return
 
 
+def load_icon_positions() -> dict[str, list[int]]:
+    if not POSITIONS_FILE.is_file():
+        return {}
+    try:
+        raw = json.loads(POSITIONS_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                str(k): [int(v[0]), int(v[1])]
+                for k, v in raw.items()
+                if isinstance(v, list) and len(v) == 2
+            }
+    except Exception:
+        pass
+    return {}
+
+
+def save_icon_positions(positions: dict[str, list[int]]) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = POSITIONS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(positions, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(POSITIONS_FILE)
+
+
 class IconTile(Gtk.Window):
-    """Compact X11 desktop-layer icon tile (works cleanly with or without a compositor)."""
+    """Compact X11 desktop-layer icon tile (draggable, works with or without a compositor)."""
 
     TILE_W = 82
     TILE_H = 84
@@ -198,6 +222,9 @@ class IconTile(Gtk.Window):
         self.entry = entry
         self.controller = controller
         self._hovered = False
+        self._dragging = False
+        self._drag_offset_x = 0.0
+        self._drag_offset_y = 0.0
 
         self.set_decorated(False)
         self.set_skip_taskbar_hint(True)
@@ -215,10 +242,14 @@ class IconTile(Gtk.Window):
         box.set_visible_window(False)
         box.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
             | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
         )
         box.connect("button-press-event", self._on_button_press)
+        box.connect("button-release-event", self._on_button_release)
+        box.connect("motion-notify-event", self._on_motion)
         box.connect("enter-notify-event", self._on_enter)
         box.connect("leave-notify-event", self._on_leave)
 
@@ -290,10 +321,33 @@ class IconTile(Gtk.Window):
 
     def _on_button_press(self, _widget, event: Gdk.EventButton) -> bool:
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            self._dragging = False
             launch_entry(self.entry)
+            return True
+        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
+            win_x, win_y = self.get_position()
+            self._dragging = True
+            self._drag_offset_x = event.x_root - win_x
+            self._drag_offset_y = event.y_root - win_y
             return True
         if event.button == 3 and event.type == Gdk.EventType.BUTTON_PRESS:
             self._show_context_menu(event)
+            return True
+        return False
+
+    def _on_motion(self, _widget, event: Gdk.EventMotion) -> bool:
+        if self._dragging and (event.state & Gdk.ModifierType.BUTTON1_MASK):
+            new_x = int(event.x_root - self._drag_offset_x)
+            new_y = int(event.y_root - self._drag_offset_y)
+            self.move(new_x, new_y)
+            return True
+        return False
+
+    def _on_button_release(self, _widget, event: Gdk.EventButton) -> bool:
+        if event.button == 1 and self._dragging:
+            self._dragging = False
+            x, y = self.get_position()
+            self.controller.save_tile_position(self.entry.label, x, y)
             return True
         return False
 
@@ -323,9 +377,19 @@ class IconTile(Gtk.Window):
 
         menu.append(Gtk.SeparatorMenuItem())
 
+        hide_item = Gtk.MenuItem(label="Hide Desktop Icons")
+        hide_item.connect("activate", lambda _w: self.controller.hide_icons_from_menu())
+        menu.append(hide_item)
+
+        reset_item = Gtk.MenuItem(label="Reset Icon Layout")
+        reset_item.connect("activate", lambda _w: self.controller.reset_icon_positions())
+        menu.append(reset_item)
+
         refresh_item = Gtk.MenuItem(label="Refresh Icons")
         refresh_item.connect("activate", lambda _w: self.controller.rebuild_icons())
         menu.append(refresh_item)
+
+        menu.append(Gtk.SeparatorMenuItem())
 
         mgr_item = Gtk.MenuItem(label="Open frame-rust Manager")
         mgr_item.connect("activate", lambda _w: self.controller.show_manager())
@@ -349,6 +413,8 @@ class WallpaperController:
         self.tiles: list[IconTile] = []
         self.hid_pcmanfm = False
         self.settings = GuiSettings.load()
+        self.icon_positions = load_icon_positions()
+        self.sync_icons_cb = lambda _show: None
         GLib.timeout_add(1000, self._poll_process)
 
     def is_running(self) -> bool:
@@ -464,18 +530,35 @@ class WallpaperController:
         row_step = IconTile.TILE_H + gap_y
         max_rows = max(1, (geom.height - margin_y * 2) // row_step)
 
+        saved_positions = self.icon_positions
         for idx, entry in enumerate(collect_desktop_entries()):
-            col = idx // max_rows
-            row = idx % max_rows
-            x = geom.x + margin_x + col * col_step
-            y = geom.y + margin_y + row * row_step
-            if x + IconTile.TILE_W > geom.x + geom.width:
-                break
+            if entry.label in saved_positions:
+                x, y = saved_positions[entry.label]
+            else:
+                col = idx // max_rows
+                row = idx % max_rows
+                x = geom.x + margin_x + col * col_step
+                y = geom.y + margin_y + row * row_step
+                if x + IconTile.TILE_W > geom.x + geom.width:
+                    break
             tile = IconTile(entry, self)
             tile.move(x, y)
             tile.show_all()
             tile.get_window()
             self.tiles.append(tile)
+
+    def save_tile_position(self, label: str, x: int, y: int) -> None:
+        self.icon_positions[label] = [x, y]
+        save_icon_positions(self.icon_positions)
+
+    def reset_icon_positions(self) -> None:
+        self.icon_positions.clear()
+        save_icon_positions(self.icon_positions)
+        self.rebuild_icons()
+
+    def hide_icons_from_menu(self) -> None:
+        self.toggle_icons(False)
+        self.sync_icons_cb(False)
 
     def clear_icons(self) -> None:
         for tile in self.tiles:
@@ -504,6 +587,7 @@ class MainWindow(Gtk.Window):
         super().__init__(title="frame-rust — Live Wallpaper (Linux)")
         self.controller = controller
         self.controller.show_manager_cb = self.restore_from_tray
+        self.controller.sync_icons_cb = lambda show: self.icons_cb.set_active(show)
         self._quitting = False
 
         self.set_default_size(480, -1)
