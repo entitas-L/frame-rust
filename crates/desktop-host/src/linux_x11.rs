@@ -83,6 +83,15 @@ struct CachedAtoms {
     wm_delete_window: u32,
 }
 
+/// Result of draining pending X11 events.
+#[derive(Debug, Clone, Copy)]
+pub struct X11PumpResult {
+    /// `false` if window close or destruction was requested.
+    pub keep_running: bool,
+    /// Root `(x, y)` coordinates if a right-click (`Button3`) was detected.
+    pub right_click: Option<(i16, i16)>,
+}
+
 /// Borderless EWMH desktop wallpaper window backed by a pure-Rust `x11rb` connection.
 pub struct X11DesktopWindow {
     conn: RustConnection,
@@ -112,7 +121,8 @@ impl X11DesktopWindow {
             .border_pixel(screen.black_pixel)
             .event_mask(
                 x11rb::protocol::xproto::EventMask::STRUCTURE_NOTIFY
-                    | x11rb::protocol::xproto::EventMask::EXPOSURE,
+                    | x11rb::protocol::xproto::EventMask::EXPOSURE
+                    | x11rb::protocol::xproto::EventMask::BUTTON_PRESS,
             );
 
         conn.create_window(
@@ -255,25 +265,38 @@ impl X11DesktopWindow {
 
     /// Drains pending X11 events without blocking. Returns `false` if close was requested.
     pub fn pump_events(&mut self) -> bool {
+        self.pump_events_ex().keep_running
+    }
+
+    /// Drains pending X11 events without blocking, returning close and right-click events.
+    pub fn pump_events_ex(&mut self) -> X11PumpResult {
+        let mut keep_running = true;
+        let mut right_click = None;
         while let Ok(Some(event)) = self.conn.poll_for_event() {
             match event {
                 Event::ConfigureNotify(ev) if ev.window == self.window => {
                     self.width = ev.width;
                     self.height = ev.height;
                 }
+                Event::ButtonPress(ev) if ev.detail == 3 => {
+                    right_click = Some((ev.root_x, ev.root_y));
+                }
                 Event::ClientMessage(ev) => {
                     let data = ev.data.as_data32();
                     if data[0] == self.atoms.wm_delete_window {
-                        return false;
+                        keep_running = false;
                     }
                 }
                 Event::DestroyNotify(ev) if ev.window == self.window => {
-                    return false;
+                    keep_running = false;
                 }
                 _ => {}
             }
         }
-        true
+        X11PumpResult {
+            keep_running,
+            right_click,
+        }
     }
 
     fn read_u32_property(&self, window: u32, property: u32) -> Option<u32> {

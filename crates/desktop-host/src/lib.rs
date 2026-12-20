@@ -42,7 +42,9 @@ pub use input::{
     sample_cursor_snapshot,
 };
 #[cfg(target_os = "linux")]
-pub use linux_x11::{X11DesktopWindow, X11ProbeInfo, probe_x11, query_on_battery_linux};
+pub use linux_x11::{
+    X11DesktopWindow, X11ProbeInfo, X11PumpResult, probe_x11, query_on_battery_linux,
+};
 #[cfg(windows)]
 pub use monitor::{
     DEFAULT_DPI, MonitorInfo, MonitorTopologyDiff, PixelRect, enable_per_monitor_dpi_awareness,

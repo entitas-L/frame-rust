@@ -172,8 +172,14 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let mut is_paused = false;
     let deadline = (seconds > 0).then_some(Duration::from_secs(seconds));
     while running.load(Ordering::SeqCst) {
-        if !win.pump_events() || player.drain_events() {
+        let pumped = win.pump_events_ex();
+        if !pumped.keep_running || player.drain_events() {
             break;
+        }
+        if let Some((rx, ry)) = pumped.right_click {
+            use std::io::Write;
+            println!("[event] right-click {rx} {ry}");
+            let _ = std::io::stdout().flush();
         }
         if pause_on_battery && last_battery_check.elapsed() >= Duration::from_secs(10) {
             last_battery_check = Instant::now();

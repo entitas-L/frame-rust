@@ -10,6 +10,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
@@ -469,14 +470,21 @@ class WallpaperController:
         try:
             self.proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                bufsize=1,
                 start_new_session=True,
             )
         except OSError as exc:
             self._restore_pcmanfm()
             return f"Failed to start frame-tools: {exc}"
+
+        proc_ref = self.proc
+        if proc_ref.stdout is not None:
+            threading.Thread(
+                target=self._watch_stdout, args=(proc_ref,), daemon=True
+            ).start()
 
         if settings.show_icons:
             self.rebuild_icons()
@@ -559,6 +567,54 @@ class WallpaperController:
     def hide_icons_from_menu(self) -> None:
         self.toggle_icons(False)
         self.sync_icons_cb(False)
+
+    def _watch_stdout(self, proc: subprocess.Popen[str]) -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if line.startswith("[event] right-click"):
+                GLib.idle_add(self.show_desktop_menu)
+
+    def show_desktop_menu(self) -> bool:
+        menu = Gtk.Menu()
+
+        term_item = Gtk.MenuItem(label="Open Terminal on Desktop")
+        term_item.connect("activate", lambda _w: open_terminal_on_desktop())
+        menu.append(term_item)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        if self.settings.show_icons:
+            toggle_item = Gtk.MenuItem(label="Hide Desktop Icons")
+            toggle_item.connect("activate", lambda _w: self.hide_icons_from_menu())
+        else:
+            toggle_item = Gtk.MenuItem(label="Show Desktop Icons")
+            toggle_item.connect(
+                "activate",
+                lambda _w: (self.toggle_icons(True), self.sync_icons_cb(True)),
+            )
+        menu.append(toggle_item)
+
+        reset_item = Gtk.MenuItem(label="Reset Icon Layout")
+        reset_item.connect("activate", lambda _w: self.reset_icon_positions())
+        menu.append(reset_item)
+
+        refresh_item = Gtk.MenuItem(label="Refresh Icons")
+        refresh_item.connect("activate", lambda _w: self.rebuild_icons())
+        menu.append(refresh_item)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        mgr_item = Gtk.MenuItem(label="Open frame-rust Manager")
+        mgr_item.connect("activate", lambda _w: self.show_manager())
+        menu.append(mgr_item)
+
+        stop_item = Gtk.MenuItem(label="Stop Live Wallpaper")
+        stop_item.connect("activate", lambda _w: self.stop_wallpaper())
+        menu.append(stop_item)
+
+        menu.show_all()
+        menu.popup_at_pointer(None)
+        return False
 
     def clear_icons(self) -> None:
         for tile in self.tiles:
