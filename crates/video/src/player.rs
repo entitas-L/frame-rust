@@ -21,6 +21,8 @@ pub enum MpvRenderBackend {
     GpuNextD3d11Copy,
     /// Legacy `vo=gpu` + `gpu-api=d3d11` + `hwdec=d3d11va` fallback for older `libmpv` builds.
     GpuD3d11,
+    /// Linux VA-API / auto-safe hardware decoding (`vo=gpu`, `hwdec=auto-safe`).
+    LinuxVaapiAuto,
     /// Diagnostic software decode fallback (`vo=gpu`, `hwdec=no`).
     SoftwareFallback,
 }
@@ -30,9 +32,19 @@ impl MpvRenderBackend {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "gpu-next-zero-copy" | "zero-copy" | "auto" => Some(Self::GpuNextD3d11ZeroCopy),
+            "gpu-next-zero-copy" | "zero-copy" | "auto" => {
+                #[cfg(windows)]
+                {
+                    Some(Self::GpuNextD3d11ZeroCopy)
+                }
+                #[cfg(not(windows))]
+                {
+                    Some(Self::LinuxVaapiAuto)
+                }
+            }
             "gpu-next-copy" | "copy" => Some(Self::GpuNextD3d11Copy),
             "gpu-d3d11" | "gpu" => Some(Self::GpuD3d11),
+            "vaapi" | "linux-vaapi" => Some(Self::LinuxVaapiAuto),
             "software" | "sw" => Some(Self::SoftwareFallback),
             _ => None,
         }
@@ -65,6 +77,11 @@ impl MpvRenderBackend {
                 ("d3d11-flip", "yes"),
                 ("hwdec-codecs", "all"),
             ],
+            Self::LinuxVaapiAuto => &[
+                ("vo", "gpu"),
+                ("hwdec", "auto-safe"),
+                ("hwdec-codecs", "all"),
+            ],
             Self::SoftwareFallback => &[("vo", "gpu"), ("hwdec", "no")],
         }
     }
@@ -93,7 +110,10 @@ pub struct VideoPlayerConfig {
 impl Default for VideoPlayerConfig {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
             backend: MpvRenderBackend::GpuNextD3d11ZeroCopy,
+            #[cfg(not(windows))]
+            backend: MpvRenderBackend::LinuxVaapiAuto,
             scale_mode: VideoScaleMode::Fill,
             muted: true,
             volume: 50.0,

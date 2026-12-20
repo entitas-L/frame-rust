@@ -1,39 +1,60 @@
 //! Windows desktop wallpaper window hosting (Progman/WorkerW embedding,
 //! multi-monitor lifecycle, DPI handling, fullscreen/battery pause, and input forwarding).
 
+#[cfg(windows)]
 pub mod app_embed;
+#[cfg(windows)]
 pub mod embed;
 pub mod error;
+#[cfg(windows)]
 pub mod host;
+#[cfg(windows)]
 pub mod input;
+#[cfg(target_os = "linux")]
+pub mod linux_x11;
+#[cfg(windows)]
 pub mod monitor;
+#[cfg(windows)]
 pub mod pause;
+#[cfg(windows)]
 pub mod raii;
+#[cfg(windows)]
 pub mod tray;
+#[cfg(windows)]
 pub mod window;
 
+#[cfg(windows)]
 pub use app_embed::{AppWallpaperConfig, EmbeddedAppWallpaper, reparent_window_into_host};
+#[cfg(windows)]
 pub use embed::{
     DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, SurfaceCompositionHint,
     attach_window_to_desktop, inspect_desktop_hierarchy, list_top_level_shell_windows,
     probe_and_prepare_desktop, refresh_desktop_surface,
 };
 pub use error::{DesktopHostError, Result};
+#[cfg(windows)]
 pub use host::{DesktopHost, DesktopHostConfig, HostFrameEvents};
+#[cfg(windows)]
 pub use input::{
     CursorSnapshot, poll_left_mouse_button, project_cursor_to_monitors, register_raw_mouse_input,
     sample_cursor_snapshot,
 };
+#[cfg(target_os = "linux")]
+pub use linux_x11::{X11DesktopWindow, X11ProbeInfo, probe_x11};
+#[cfg(windows)]
 pub use monitor::{
     DEFAULT_DPI, MonitorInfo, MonitorTopologyDiff, PixelRect, enable_per_monitor_dpi_awareness,
     enumerate_monitors, map_screen_rect_to_parent,
 };
+#[cfg(windows)]
 pub use pause::{
     AppPauseRule, AppRuleBehavior, FullscreenPauseScope, PausePolicy, PauseReason, PauseSignals,
     evaluate_app_rule_mute, evaluate_pause_states, query_battery_saver_active,
     query_on_battery_power, sample_live_pause_signals,
 };
+#[cfg(windows)]
 pub use tray::{SystemTrayIcon, TrayCommand};
+#[cfg(windows)]
 pub use window::{EmbeddedWindowInspection, Synthetic24h2Host, WallpaperWindow};
 
 /// Hints Windows to trim unused load-time heap pages from this process's working set
@@ -41,6 +62,7 @@ pub use window::{EmbeddedWindowInspection, Synthetic24h2Host, WallpaperWindow};
 ///
 /// Safe to call once after heavy one-time scene loading (`.pkg` parsing, image decoding,
 /// shader compilation) has dropped its temporary buffers.
+#[cfg(windows)]
 pub fn trim_process_working_set() {
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for the calling process,
@@ -54,6 +76,7 @@ pub fn trim_process_working_set() {
 /// Drops the calling worker process to `BELOW_NORMAL_PRIORITY_CLASS` once initial heavy
 /// asset/shader loading has finished, so steady-state wallpaper rendering yields gracefully
 /// to foreground games and `frame-ui` while initial switches still run at full CPU speed.
+#[cfg(windows)]
 pub fn lower_process_priority_below_normal() {
     use windows::Win32::System::Threading::{
         BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
@@ -64,6 +87,7 @@ pub fn lower_process_priority_below_normal() {
     }
 }
 
+#[cfg(windows)]
 fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
     use std::mem::size_of;
     use windows::Win32::Foundation::CloseHandle;
@@ -115,6 +139,7 @@ fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
 
 /// Trims unused working-set pages for the calling process **and** all descendant child processes
 /// (such as WebView2's `msedgewebview2.exe` browser, renderer, and GPU sub-processes).
+#[cfg(windows)]
 pub fn trim_process_tree_working_sets() {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -140,6 +165,7 @@ pub fn trim_process_tree_working_sets() {
 
 /// Trims unused working-set pages for the calling process and any direct `msedgewebview2.exe`
 /// child sub-tree (without touching sibling non-WebView2 children such as `frame-tools.exe`).
+#[cfg(windows)]
 pub fn trim_webview_children_working_sets() {
     use std::mem::size_of;
     use windows::Win32::Foundation::CloseHandle;
@@ -221,6 +247,7 @@ pub fn trim_webview_children_working_sets() {
 
 /// Drops the calling process and all descendant child processes (e.g. `msedgewebview2.exe`)
 /// to `BELOW_NORMAL_PRIORITY_CLASS` so background web wallpapers yield CPU to foreground apps.
+#[cfg(windows)]
 pub fn lower_process_tree_priority_below_normal() {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -248,6 +275,7 @@ pub fn lower_process_tree_priority_below_normal() {
 /// Signals an existing named Win32 event (used by background wallpaper workers to notify
 /// `WallpaperSupervisor` that frame 1 has presented so any retiring worker can exit with
 /// zero blank-desktop gap).
+#[cfg(windows)]
 pub fn signal_named_event(name: &str) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
@@ -266,6 +294,30 @@ pub fn signal_named_event(name: &str) {
         }
     }
 }
+
+/// No-op process working-set hint on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn trim_process_working_set() {}
+
+/// No-op process priority hint on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn lower_process_priority_below_normal() {}
+
+/// No-op process-tree working-set hint on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn trim_process_tree_working_sets() {}
+
+/// No-op webview child working-set hint on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn trim_webview_children_working_sets() {}
+
+/// No-op process-tree priority hint on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn lower_process_tree_priority_below_normal() {}
+
+/// No-op named event signal on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn signal_named_event(_name: &str) {}
 
 /// Returns the crate identifier for smoke testing the workspace layout.
 #[must_use]

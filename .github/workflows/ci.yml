@@ -66,11 +66,22 @@ jobs:
           -p frame-script
           -p frame-video
           -p frame-render
+          -p frame-desktop-host
+          -p frame-tools
           --all-targets
           -- -D warnings
 
       - name: Run unit tests on ported crates
         run: |
-          cargo test -p frame-pkg -p frame-scene -p frame-audio -p frame-script -p frame-video
+          cargo test -p frame-pkg -p frame-scene -p frame-audio -p frame-script -p frame-video -p frame-desktop-host -p frame-tools
           # Run frame-render sequentially to avoid lavapipe/llvmpipe LLVM multithread crashes in CI.
           cargo test -p frame-render -- --test-threads=1
+
+      - name: Build frame-tools release binary (Linux)
+        run: cargo build --release -p frame-tools
+
+      - name: Upload Linux frame-tools artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-tools-linux-x86_64
+          path: target/release/frame-tools

@@ -1,0 +1,337 @@
+//! Linux CLI entry point for `frame-tools`.
+//!
+//! Provides cross-platform asset/shader/render tools plus an X11 desktop live video
+//! wallpaper runner (LXQt / Openbox / EWMH-compliant window managers via `libmpv.so.2`).
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use frame_render::{
+    GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference, Live2DRenderer,
+    SceneAssetSource, SceneRenderer, compare_png_files,
+};
+use frame_scene::{AppSettings, scan_wallpaper_library};
+use frame_video::{MpvLibrary, MpvRenderBackend, VideoPlayer, VideoPlayerConfig, VideoScaleMode};
+
+use crate::phase4a;
+
+pub fn run() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("help");
+
+    let result = match cmd {
+        "probe-x11" => cmd_probe_x11(),
+        "run-video" => cmd_run_video(&args[1..]),
+        "pkg-extract" => phase4a::cmd_pkg_extract(&args[1..]),
+        "tex-to-png" => phase4a::cmd_tex_to_png(&args[1..]),
+        "scene-dump" => phase4a::cmd_scene_dump(&args[1..]),
+        "shader-audit" => phase4a::cmd_shader_audit(&args[1..]),
+        "render-scene" => cmd_render_scene(&args[1..]),
+        "render-live2d" => cmd_render_live2d(&args[1..]),
+        "compare" => cmd_compare(&args[1..]),
+        "list-library" => cmd_list_library(),
+        "show-config" => cmd_show_config(),
+        "help" | "--help" | "-h" => {
+            print_help();
+            Ok(())
+        }
+        other => {
+            eprintln!("Unknown subcommand on Linux: {other}");
+            print_help();
+            Err(format!("unknown command: {other}"))
+        }
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "\
+frame-tools (Linux) — live wallpaper engine CLI & X11 video runner
+
+USAGE:
+  frame-tools <COMMAND> [ARGS...]
+
+COMMANDS:
+  probe-x11                           Inspect active X11 display and screen geometry
+  run-video <file> [OPTIONS]          Play a looping video wallpaper on X11 desktop (libmpv)
+      --seconds <N>                   Stop automatically after N seconds (0 = until Ctrl+C)
+      --scale <fill|fit|stretch|center>  Aspect scaling mode (default: fill)
+      --backend <auto|vaapi|sw>       mpv hwdec backend (default: auto)
+      --unmute                        Start with audio unmuted
+      --no-loop                       Do not loop video
+  pkg-extract <scene.pkg> <out_dir>   Extract Wallpaper Engine .pkg archive
+  tex-to-png <file.tex> <out_dir>     Convert Wallpaper Engine .tex to PNG
+  scene-dump <scene_dir>              Inspect scene.json / project.json structure
+  shader-audit [assets_dir]           Audit GLSL -> WGSL shader compilation
+  render-scene <scene_dir> [OPTIONS]  Render a WE scene offscreen via Vulkan to PNG
+      --out <path.png>                Output PNG path (default: out.png)
+      --size <WxH>                    Resolution (default: 1280x720)
+      --time <sec>                    Timestamp in seconds (default: 0.0)
+  render-live2d <model3|dir> [OPTIONS] Render a Live2D Cubism 3/4/5 model via Vulkan to PNG
+      --out <path.png>                Output PNG path (default: live2d.png)
+      --size <WxH>                    Resolution (default: 1024x1024)
+  compare <ref.png> <cand.png>        Compute PSNR / SSIM diff between two PNGs
+      --diff-out <path.png>           Optional amplified diff PNG path
+  list-library                        List discovered Steam Workshop / local wallpapers
+  show-config                         Print resolved config path and current settings"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_probe_x11() -> Result<(), String> {
+    let info = frame_desktop_host::probe_x11()?;
+    println!("X11 display reachable:");
+    println!("  screen:      {}", info.screen_num);
+    println!("  root window: 0x{:x}", info.root_window);
+    println!("  resolution:  {}x{}", info.width, info.height);
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_probe_x11() -> Result<(), String> {
+    Err("probe-x11 is only supported on Linux".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_run_video(args: &[String]) -> Result<(), String> {
+    let video_path = args
+        .first()
+        .filter(|s| !s.starts_with("--"))
+        .ok_or_else(|| "usage: frame-tools run-video <video_file> [options]".to_string())?;
+    let path = PathBuf::from(video_path);
+    if !path.is_file() {
+        return Err(format!("video file not found: {}", path.display()));
+    }
+
+    let seconds = parse_u64_flag(&args[1..], "--seconds", 0);
+    let scale_str = parse_str_flag(&args[1..], "--scale").unwrap_or("fill");
+    let scale_mode = VideoScaleMode::parse(scale_str)
+        .ok_or_else(|| format!("invalid --scale value: {scale_str}"))?;
+    let backend_str = parse_str_flag(&args[1..], "--backend").unwrap_or("auto");
+    let backend = MpvRenderBackend::parse(backend_str)
+        .ok_or_else(|| format!("invalid --backend value: {backend_str}"))?;
+    let muted = !has_flag(&args[1..], "--unmute");
+    let loop_file = !has_flag(&args[1..], "--no-loop");
+
+    let mpv_lib = MpvLibrary::load(None).map_err(|e| format!("failed to load libmpv: {e}"))?;
+    let mut win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
+
+    let config = VideoPlayerConfig {
+        backend,
+        scale_mode,
+        muted,
+        loop_file,
+        ..VideoPlayerConfig::default()
+    };
+    let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.window_id() as isize, config)
+        .map_err(|e| format!("failed to initialize libmpv player: {e}"))?;
+    player
+        .load_file(&path)
+        .map_err(|e| format!("failed to load video `{}`: {e}", path.display()))?;
+
+    println!(
+        "Playing video wallpaper `{}` on X11 window 0x{:x} ({}x{}). Press Ctrl+C to stop.",
+        path.display(),
+        win.window_id(),
+        win.width(),
+        win.height()
+    );
+
+    let running = Arc::new(AtomicBool::new(true));
+    let running_sig = Arc::clone(&running);
+    let _ = ctrlc::set_handler(move || {
+        running_sig.store(false, Ordering::SeqCst);
+    });
+
+    let start = Instant::now();
+    let deadline = (seconds > 0).then_some(Duration::from_secs(seconds));
+    while running.load(Ordering::SeqCst) {
+        if !win.pump_events() || player.drain_events() {
+            break;
+        }
+        if let Some(limit) = deadline
+            && start.elapsed() >= limit
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_run_video(_args: &[String]) -> Result<(), String> {
+    Err("run-video X11 desktop runner is only supported on Linux".to_string())
+}
+
+fn cmd_render_scene(args: &[String]) -> Result<(), String> {
+    let dir = args
+        .first()
+        .filter(|s| !s.starts_with("--"))
+        .ok_or_else(|| {
+            "usage: frame-tools render-scene <scene_dir> [--out path.png] [--size WxH] [--time sec]"
+                .to_string()
+        })?;
+    let out = PathBuf::from(parse_str_flag(&args[1..], "--out").unwrap_or("out.png"));
+    let (width, height) = parse_size_flag(&args[1..], "--size", (1280, 720))?;
+    let time_sec = parse_f32_flag(&args[1..], "--time", 0.0);
+
+    let gpu = create_vulkan_gpu_context()?;
+    let assets = SceneAssetSource::open(Path::new(dir), None)
+        .map_err(|e| format!("failed to open scene `{dir}`: {e}"))?;
+    let renderer = SceneRenderer::load_offscreen(&gpu, &assets)
+        .map_err(|e| format!("failed to load scene: {e}"))?;
+    let rgba = renderer
+        .render_to_rgba(&gpu, width, height, time_sec, None)
+        .map_err(|e| format!("failed to render scene: {e}"))?;
+    save_rgba_png(&out, width, height, &rgba)?;
+    println!(
+        "Rendered scene ({width}x{height} @ {time_sec}s) -> {}",
+        out.display()
+    );
+    Ok(())
+}
+
+fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
+    let target = args
+        .first()
+        .filter(|s| !s.starts_with("--"))
+        .ok_or_else(|| {
+            "usage: frame-tools render-live2d <model3.json|dir> [--out path.png] [--size WxH]"
+                .to_string()
+        })?;
+    let out = PathBuf::from(parse_str_flag(&args[1..], "--out").unwrap_or("live2d.png"));
+    let (width, height) = parse_size_flag(&args[1..], "--size", (1024, 1024))?;
+
+    let gpu = create_vulkan_gpu_context()?;
+    let mut renderer = Live2DRenderer::load_offscreen(&gpu, Path::new(target), [0.1, 0.1, 0.12], None)
+        .map_err(|e| format!("failed to load Live2D model `{target}`: {e}"))?;
+    let rgba = renderer
+        .render_to_rgba(&gpu, width, height)
+        .map_err(|e| format!("failed to render Live2D model: {e}"))?;
+    save_rgba_png(&out, width, height, &rgba)?;
+    println!("Rendered Live2D ({width}x{height}) -> {}", out.display());
+    Ok(())
+}
+
+fn cmd_compare(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err(
+            "usage: frame-tools compare <ref.png> <cand.png> [--diff-out path.png]".to_string(),
+        );
+    }
+    let diff_out = parse_str_flag(&args[2..], "--diff-out").map(Path::new);
+    let report = compare_png_files(Path::new(&args[0]), Path::new(&args[1]), diff_out)
+        .map_err(|e| format!("compare failed: {e}"))?;
+    println!("{report:#?}");
+    Ok(())
+}
+
+fn cmd_list_library() -> Result<(), String> {
+    let settings = AppSettings::load_or_default(&AppSettings::default_path())?;
+    let scan = scan_wallpaper_library(&settings.extra_library_dirs, None);
+    println!("Discovered {} wallpaper(s):", scan.entries.len());
+    for entry in scan.entries {
+        println!(
+            "  [{}] {} ({}) -> {}",
+            entry.id,
+            entry.title,
+            entry.type_label(),
+            entry.dir.display()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_show_config() -> Result<(), String> {
+    let path = AppSettings::default_path();
+    let settings = AppSettings::load_or_default(&path)?;
+    println!("Config path: {}", path.display());
+    println!("{settings:#?}");
+    Ok(())
+}
+
+fn create_vulkan_gpu_context() -> Result<GpuContext, String> {
+    let cfg = GpuContextConfig {
+        backend: GraphicsBackendPreference::Vulkan,
+        power_profile: GpuPowerProfile::LowPower,
+        allow_software_fallback: true,
+        ..GpuContextConfig::default()
+    };
+    let instance = GpuContext::create_instance(cfg);
+    GpuContext::new(instance, None, cfg)
+        .map_err(|e| format!("failed to create Vulkan GPU context: {e}"))
+}
+
+fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create directory `{}`: {e}", parent.display()))?;
+    }
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| format!("invalid RGBA buffer size for {width}x{height}"))?;
+    img.save(path)
+        .map_err(|e| format!("failed to save PNG `{}`: {e}", path.display()))
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn parse_str_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == flag {
+            return iter.next().map(String::as_str);
+        }
+    }
+    None
+}
+
+fn parse_u64_flag(args: &[String], flag: &str, default_val: u64) -> u64 {
+    parse_str_flag(args, flag)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(default_val)
+}
+
+fn parse_f32_flag(args: &[String], flag: &str, default_val: f32) -> f32 {
+    parse_str_flag(args, flag)
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(default_val)
+}
+
+fn parse_size_flag(
+    args: &[String],
+    flag: &str,
+    default_val: (u32, u32),
+) -> Result<(u32, u32), String> {
+    let Some(raw) = parse_str_flag(args, flag) else {
+        return Ok(default_val);
+    };
+    let (w, h) = raw
+        .split_once('x')
+        .ok_or_else(|| format!("invalid --size `{raw}`, expected WxH"))?;
+    let width = w
+        .parse::<u32>()
+        .map_err(|_| format!("invalid width in --size `{raw}`"))?;
+    let height = h
+        .parse::<u32>()
+        .map_err(|_| format!("invalid height in --size `{raw}`"))?;
+    Ok((width, height))
+}
