@@ -218,8 +218,9 @@ fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     let (width, height) = parse_size_flag(&args[1..], "--size", (1024, 1024))?;
 
     let gpu = create_vulkan_gpu_context()?;
-    let mut renderer = Live2DRenderer::load_offscreen(&gpu, Path::new(target), [0.1, 0.1, 0.12], None)
-        .map_err(|e| format!("failed to load Live2D model `{target}`: {e}"))?;
+    let mut renderer =
+        Live2DRenderer::load_offscreen(&gpu, Path::new(target), [0.1, 0.1, 0.12], None)
+            .map_err(|e| format!("failed to load Live2D model `{target}`: {e}"))?;
     let rgba = renderer
         .render_to_rgba(&gpu, width, height)
         .map_err(|e| format!("failed to render Live2D model: {e}"))?;

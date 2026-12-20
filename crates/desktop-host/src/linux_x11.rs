@@ -7,8 +7,7 @@
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, PropMode, StackMode,
-    WindowClass,
+    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, PropMode, StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -144,7 +143,12 @@ impl X11DesktopWindow {
         conn.flush()
             .map_err(|e| format!("failed to flush X11 requests: {e}"))?;
 
-        tracing::info!(window, width, height, "created X11 desktop wallpaper window");
+        tracing::info!(
+            window,
+            width,
+            height,
+            "created X11 desktop wallpaper window"
+        );
         Ok(Self {
             conn,
             window,
