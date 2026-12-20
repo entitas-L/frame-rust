@@ -70,11 +70,7 @@ jobs:
           -- -D warnings
 
       - name: Run unit tests on ported crates
-        run: >-
-          cargo test
-          -p frame-pkg
-          -p frame-scene
-          -p frame-audio
-          -p frame-script
-          -p frame-video
-          -p frame-render
+        run: |
+          cargo test -p frame-pkg -p frame-scene -p frame-audio -p frame-script -p frame-video
+          # Run frame-render sequentially to avoid lavapipe/llvmpipe LLVM multithread crashes in CI.
+          cargo test -p frame-render -- --test-threads=1
