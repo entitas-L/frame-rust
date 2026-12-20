@@ -400,6 +400,7 @@ class IconTile(Gtk.Window):
         stop_item.connect("activate", lambda _w: self.controller.stop_wallpaper())
         menu.append(stop_item)
 
+        self._desktop_menu = menu
         menu.show_all()
         menu.popup_at_pointer(event)
 
@@ -572,9 +573,17 @@ class WallpaperController:
         assert proc.stdout is not None
         for line in proc.stdout:
             if line.startswith("[event] right-click"):
-                GLib.idle_add(self.show_desktop_menu)
+                parts = line.strip().split()
+                if len(parts) >= 4:
+                    try:
+                        rx, ry = int(parts[2]), int(parts[3])
+                    except ValueError:
+                        rx, ry = 100, 100
+                else:
+                    rx, ry = 100, 100
+                GLib.idle_add(self.show_desktop_menu, rx, ry)
 
-    def show_desktop_menu(self) -> bool:
+    def show_desktop_menu(self, rx: Optional[int] = None, ry: Optional[int] = None) -> bool:
         menu = Gtk.Menu()
 
         term_item = Gtk.MenuItem(label="Open Terminal on Desktop")
@@ -612,8 +621,19 @@ class WallpaperController:
         stop_item.connect("activate", lambda _w: self.stop_wallpaper())
         menu.append(stop_item)
 
+        self._desktop_menu = menu
         menu.show_all()
-        menu.popup_at_pointer(None)
+        if rx is not None and ry is not None:
+            menu.popup(
+                None,
+                None,
+                lambda _m, _d, x=rx, y=ry: (x, y, True),
+                None,
+                0,
+                Gtk.get_current_event_time(),
+            )
+        else:
+            menu.popup(None, None, None, None, 0, Gtk.get_current_event_time())
         return False
 
     def clear_icons(self) -> None:
@@ -770,6 +790,7 @@ class MainWindow(Gtk.Window):
         quit_item.connect("activate", self.quit_app)
         menu.append(quit_item)
 
+        self._desktop_menu = menu
         menu.show_all()
         menu.popup(None, None, Gtk.StatusIcon.position_menu, self.tray, button, activate_time)
 
