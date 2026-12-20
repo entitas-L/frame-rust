@@ -726,7 +726,7 @@ fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), Stri
     }
 }
 
-fn cmd_run_video(args: &[String]) -> Result<(), String> {
+pub(crate) fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
         .filter(|a| !a.starts_with("--"))

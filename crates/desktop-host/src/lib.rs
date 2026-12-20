@@ -5,6 +5,7 @@
 pub mod app_embed;
 #[cfg(windows)]
 pub mod embed;
+#[cfg(windows)]
 pub mod error;
 #[cfg(windows)]
 pub mod host;
@@ -31,6 +32,7 @@ pub use embed::{
     attach_window_to_desktop, inspect_desktop_hierarchy, list_top_level_shell_windows,
     probe_and_prepare_desktop, refresh_desktop_surface,
 };
+#[cfg(windows)]
 pub use error::{DesktopHostError, Result};
 #[cfg(windows)]
 pub use host::{DesktopHost, DesktopHostConfig, HostFrameEvents};
