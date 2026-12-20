@@ -140,7 +140,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let show_stats = has_flag(&args[1..], "--stats");
 
     let mpv_lib = MpvLibrary::load(None).map_err(|e| format!("failed to load libmpv: {e}"))?;
-    let mut win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
+    let win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
 
     let config = VideoPlayerConfig {
         backend,
@@ -263,7 +263,7 @@ fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         .and_then(parse_live2d_bg_color)
         .unwrap_or([0.086, 0.094, 0.125]);
 
-    let mut win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
+    let win = frame_desktop_host::X11DesktopWindow::create_desktop_window()?;
     let cfg = GpuContextConfig {
         backend: GraphicsBackendPreference::Vulkan,
         power_profile: GpuPowerProfile::LowPower,

@@ -4,6 +4,7 @@
 //! beneath desktop icons via `StackMode::BELOW`. Provides cached-atom EWMH queries for
 //! automatic pause when a fullscreen or maximized application is active.
 
+use std::cell::Cell;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -109,8 +110,8 @@ pub struct X11DesktopWindow {
     root: u32,
     window: u32,
     atoms: CachedAtoms,
-    width: u16,
-    height: u16,
+    width: Cell<u16>,
+    height: Cell<u16>,
 }
 
 impl X11DesktopWindow {
@@ -243,8 +244,8 @@ impl X11DesktopWindow {
             root,
             window,
             atoms,
-            width,
-            height,
+            width: Cell::new(width),
+            height: Cell::new(height),
         })
     }
 
@@ -256,22 +257,22 @@ impl X11DesktopWindow {
 
     /// Returns the window width in pixels.
     #[must_use]
-    pub const fn width(&self) -> u16 {
-        self.width
+    pub fn width(&self) -> u16 {
+        self.width.get()
     }
 
     /// Returns the window height in pixels.
     #[must_use]
-    pub const fn height(&self) -> u16 {
-        self.height
+    pub fn height(&self) -> u16 {
+        self.height.get()
     }
 
     /// Returns normalized cursor coordinates in `[-1.0, 1.0]` for Live2D eye/head tracking.
     #[must_use]
     pub fn query_pointer_norm(&self) -> Option<(f32, f32)> {
         let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
-        let w = f32::from(self.width.max(1));
-        let h = f32::from(self.height.max(1));
+        let w = f32::from(self.width.get().max(1));
+        let h = f32::from(self.height.get().max(1));
         let nx = (f32::from(reply.root_x) / w * 2.0 - 1.0).clamp(-1.0, 1.0);
         let ny = (1.0 - f32::from(reply.root_y) / h * 2.0).clamp(-1.0, 1.0);
         Some((nx, ny))
@@ -301,19 +302,19 @@ impl X11DesktopWindow {
     }
 
     /// Drains pending X11 events without blocking. Returns `false` if close was requested.
-    pub fn pump_events(&mut self) -> bool {
+    pub fn pump_events(&self) -> bool {
         self.pump_events_ex().keep_running
     }
 
     /// Drains pending X11 events without blocking, returning close and right-click events.
-    pub fn pump_events_ex(&mut self) -> X11PumpResult {
+    pub fn pump_events_ex(&self) -> X11PumpResult {
         let mut keep_running = true;
         let mut right_click = None;
         while let Ok(Some(event)) = self.conn.poll_for_event() {
             match event {
                 Event::ConfigureNotify(ev) if ev.window == self.window => {
-                    self.width = ev.width;
-                    self.height = ev.height;
+                    self.width.set(ev.width);
+                    self.height.set(ev.height);
                 }
                 Event::ButtonPress(ev) if ev.detail == 3 => {
                     right_click = Some((ev.root_x, ev.root_y));
